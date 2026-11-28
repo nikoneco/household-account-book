@@ -147,6 +147,8 @@ input[type=date]::-webkit-datetime-edit,input[type=month]::-webkit-datetime-edit
 .imported-receipts>summary:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 .analysis-notes article{border-bottom:1px solid var(--line);margin-bottom:16px;padding-bottom:8px}
 .analysis-note{white-space:pre-wrap;overflow-wrap:anywhere}
+.receipt-notes{margin:8px 0 12px;padding-left:10px;border-left:3px solid var(--line)}
+.receipt-row [data-image-preview]{margin-top:12px;scroll-margin-bottom:90px}
 .receipt-reanalysis textarea{width:100%;resize:vertical}
 .receipt-reanalysis .form-actions{flex-wrap:wrap}
 .app-update{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 0 16px;padding:14px 18px;border:1px solid var(--line);border-radius:12px;background:var(--pale)}
