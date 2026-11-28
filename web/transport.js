@@ -7,6 +7,7 @@ export function createTransport(config, environment = {}) {
   const doc = environment.document || document;
   const random = environment.crypto || crypto;
   const timeoutMs = environment.timeoutMs || 45000;
+  const iosStandalone = win.navigator?.standalone === true;
   const channel = (random.randomUUID() + random.randomUUID()).replaceAll('-', '');
   const url = new URL(config.bridgeUrl);
   if (url.protocol !== 'https:' || url.hostname !== 'script.google.com' || !/^\/macros\/s\/[\w-]+\/exec$/.test(url.pathname)) {
@@ -24,10 +25,19 @@ export function createTransport(config, environment = {}) {
   const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
   // Avoid an unhandled rejection if a user remains on the signed-out screen.
   ready.catch(() => {});
+  let frameLoadObserved = false;
+  let readyFailure = '応答なし';
   const readyTimer = setTimeout(() => readyReject(error('CONNECTION', '接続できません。通信と接続先の設定を確認してください。')), timeoutMs);
   const iframe = doc.createElement('iframe');
   iframe.title = '家計簿の安全な接続';
-  iframe.hidden = true;
+  if (iosStandalone) {
+    // Keep the iframe in layout in iOS Home Screen web apps. The Google
+    // wrapper itself creates a second frame that must finish initializing.
+    iframe.className = 'standalone-bridge';
+    iframe.tabIndex = -1;
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.addEventListener('load', () => { frameLoadObserved = true; }, {once:true});
+  } else iframe.hidden = true;
   // The bridge is anonymous; only the explicit app session authorizes RPCs.
   // Isolate Google's ambient cookies to avoid account-index redirects to 404.
   // Unsupported browsers retain the existing transport and authentication.
@@ -39,10 +49,12 @@ export function createTransport(config, environment = {}) {
     if (closed || !data || data.channel !== channel) return;
     if (!source && data.type === 'household:ready') {
       let sender;
-      try { sender = new URL(event.origin); } catch { return; }
+      try { sender = new URL(event.origin); }
+      catch { readyFailure = '接続先を確認できない'; return; }
       const googleFrame = sender.protocol === 'https:' && /(^|\.)googleusercontent\.com$/.test(sender.hostname);
       const directFrame = event.origin === 'https://script.google.com' && event.source === iframe.contentWindow;
-      if (!event.source || (!googleFrame && !directFrame)) return;
+      if (!googleFrame && !directFrame) { readyFailure = '接続先を確認できない'; return; }
+      if (!event.source) { readyFailure = '送信元の画面を確認できない'; return; }
       source = event.source; origin = event.origin;
       clearTimeout(readyTimer); readyResolve(); return;
     }
@@ -86,6 +98,20 @@ export function createTransport(config, environment = {}) {
     }
   }
   return {
+    connectionDetails() {
+      if (!iosStandalone) return null;
+      let nestedFrame = '確認できない';
+      try {
+        const count = iframe.contentWindow?.length;
+        if (typeof count === 'number') nestedFrame = count > 0 ? 'あり' : 'なし';
+      }
+      catch { /* Some browsers restrict access to the child-window count. */ }
+      return {
+        frameLoad: frameLoadObserved ? 'あり' : 'なし',
+        nestedFrame,
+        ready: source ? '確認済み' : readyFailure
+      };
+    },
     prepareLogin: () => call('authPrepare', channel),
     async login(code, state) {
       const version = ++authVersion;
