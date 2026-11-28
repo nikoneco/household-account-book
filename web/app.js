@@ -1,7 +1,7 @@
 import { createTransport, createDemoTransport } from './transport.js';
 import { SESSION_STORAGE_KEY, validSession, readSession, saveSession, clearSession } from './session.js';
 import { readSnapshot, saveSnapshot, clearSnapshot, displayState } from './startup-snapshot.js';
-import { initUpdates } from './update.js?v=0.1.25';
+import { initUpdates } from './update.js?v=0.1.26';
 
 const D = globalThis.HouseholdDomain;
 const CATEGORIES = D.CATEGORIES.filter(category=>category!=='固定費');
@@ -17,7 +17,7 @@ const savedTimeFormat = new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',y
 const savedTime = value => value ? savedTimeFormat.format(new Date(value)) : '未確認';
 let month = today().slice(0,7), page = 'register', tab = 'receipt', state = null, transport = null, config = null;
 let busy = false, loginLoading = false, pendingCommand = null, pendingSuccess = null, editing = null, settingEdit = null, loginPreparation = null, googleClient = null;
-let transferPreset = null, imageUrl = null, imageRequest = 0, authEpoch = 0, sessionRole = 'editor';
+let transferPreset = null, imagePreview = null, imageRequest = 0, authEpoch = 0, sessionRole = 'editor';
 let receiptUploads = [];
 let restoreRetry = false, connectionRetry = false;
 let dataPhase = 'loading', activeSession = null, activeSessionStored = false, sessionTimer = null, loginExpectedSession = null;
@@ -229,7 +229,17 @@ function updateReceiptUploads() {
 function renderReceipts() {
   const receipts=list('receipts').slice().reverse();
   if(!receipts.length)return '<div class="empty">保存したレシートは、ここに並びます。</div>';
-  const rows=items=>items.map(r=>`<article class="receipt-row" data-receipt-status="${esc(r.status)}"><div class="row-head"><h3>${esc(r.fileName||'レシート')}</h3><span class="pill receipt-${esc(r.status)} ${r.status==='needsReview'?'review':''}">${{pending:'解析待ち',needsReview:'確認待ち',imported:'取込済み',failed:'保存失敗'}[r.status]||esc(r.status)}</span></div><p class="muted">購入日：${esc(r.purchaseDate||'未確認')}<br>保存日時：${esc(savedTime(r.uploadedAt))}</p>${r.reason?`<p class="muted">${esc(r.reason)}</p>`:''}${r.archiveStatus==='archived'?'<p class="hint">処理済フォルダへ移動済み</p>':r.archiveStatus==='failed'?`<p class="notice">${esc(r.archiveError||'画像を移動できませんでした。')}<br>次に家計簿を開くと、画像の移動だけ再試行します。</p>`:''}${button('receipt-image','画像を見る',r.id)}${canReanalyseReceipt(r)?button('receipt-pending',r.status==='pending'?'補足を追加':'再解析を依頼',r.id):''}${canDeleteReceipt(r)?button('delete-receipt','削除する',r.id,'quiet small negative'):''}</article>`).join('');
+  const rows=items=>items.map(r=>{
+    const notes=(r.analysisNotes||[]).filter(note=>note.memo).map(note=>`<p class="analysis-note">${esc(note.memo)}</p>`).join('');
+    return `<article class="receipt-row" data-receipt-status="${esc(r.status)}">
+      <div class="row-head"><h3>${esc(r.fileName||'レシート')}</h3><span class="pill receipt-${esc(r.status)} ${r.status==='needsReview'?'review':''}">${{pending:'解析待ち',needsReview:'確認待ち',imported:'取込済み',failed:'保存失敗'}[r.status]||esc(r.status)}</span></div>
+      <p class="muted">購入日：${esc(r.purchaseDate||'未確認')}<br>保存日時：${esc(savedTime(r.uploadedAt))}</p>
+      ${notes?`<div class="receipt-notes"><p><strong>補足</strong></p>${notes}</div>`:''}
+      ${r.reason?`<p class="muted">${esc(r.reason)}</p>`:''}
+      ${r.archiveStatus==='archived'?'<p class="hint">処理済フォルダへ移動済み</p>':r.archiveStatus==='failed'?`<p class="notice">${esc(r.archiveError||'画像を移動できませんでした。')}<br>次に家計簿を開くと、画像の移動だけ再試行します。</p>`:''}
+      ${button('receipt-image','画像を見る',r.id)}${canReanalyseReceipt(r)?button('receipt-pending',r.status==='pending'?'補足を追加':'再解析を依頼',r.id):''}${canDeleteReceipt(r)?button('delete-receipt','削除する',r.id,'quiet small negative'):''}
+    </article>`;
+  }).join('');
   const imported=receipts.filter(r=>r.status==='imported');
   const importedOpen=document.querySelector('#imported-receipts')?.open;
   return rows(receipts.filter(r=>r.status!=='imported'))+(imported.length?`<details id="imported-receipts" class="imported-receipts"${importedOpen?' open':''}><summary>取込済み（${imported.length}件）</summary>${rows(imported)}</details>`:'');
@@ -276,7 +286,7 @@ function renderHistory() {
     const methods=[...new Set(group.items.map(item=>PAYMENTS[item.paymentMethod]))].join('・');
     const fixedLabel=!group.receipt?'':group.items.every(item=>item.fixed)?' · 固定費':group.items.some(item=>item.fixed)?' · 一部固定費':'';
     return `<article class="entry history-entry"><button type="button" class="history-open" data-action="expense-detail" data-id="${esc(e.id)}" aria-label="${esc(dateLabel(date)+' '+title+'の詳細')}"><span class="entry-date">${date.slice(8)}<small>${date.slice(5,7)}月</small></span><span class="entry-copy"><span class="entry-title">${esc(title)}</span><span class="muted">${group.receipt?`${group.items.length}明細 · `:esc(expenseCategory(e))+' · '}${methods}${fixedLabel}<br>利用日 ${esc(date)} ／ 計上月 ${esc(month)}</span></span><span class="entry-right"><strong>${yen(group.items.reduce((n,item)=>n+item.amount,0))}</strong><span class="detail-cue">詳細 ›</span></span></button></article>`;
-  }).join(''):'<div class="empty"><strong>この月の支出はありません。</strong>「登録」から支出を記録できます。</div>'}</section><section class="panel"><h2>積立の移動</h2>${transfers.length?transfers.map(t=>`<article class="entry"><div class="entry-date">${t.date.slice(8)}<small>${t.date.slice(5,7)}月</small></div><div><h3>${esc(savings().find(s=>s.id===t.settingId)?.name||'積立')}</h3><p class="muted">${t.kind==='deposit'?'入金':'取り崩し'} · ${esc(t.date)}${t.expenseId?' · 購入に関連付け済み':''}</p>${t.memo?`<p class="muted">${esc(t.memo)}</p>`:''}</div><div class="entry-right"><strong>${yen(t.amount)}</strong>${button('delete-transfer','削除',t.id,'danger small')}</div></article>`).join(''):'<div class="empty">この月の入金・取り崩しはありません。</div>'}</section><section id="image-preview" hidden></section>`;
+  }).join(''):'<div class="empty"><strong>この月の支出はありません。</strong>「登録」から支出を記録できます。</div>'}</section><section class="panel"><h2>積立の移動</h2>${transfers.length?transfers.map(t=>`<article class="entry"><div class="entry-date">${t.date.slice(8)}<small>${t.date.slice(5,7)}月</small></div><div><h3>${esc(savings().find(s=>s.id===t.settingId)?.name||'積立')}</h3><p class="muted">${t.kind==='deposit'?'入金':'取り崩し'} · ${esc(t.date)}${t.expenseId?' · 購入に関連付け済み':''}</p>${t.memo?`<p class="muted">${esc(t.memo)}</p>`:''}</div><div class="entry-right"><strong>${yen(t.amount)}</strong>${button('delete-transfer','削除',t.id,'danger small')}</div></article>`).join(''):'<div class="empty">この月の入金・取り崩しはありません。</div>'}</section>`;
 }
 function closeDetail() {
   const dialog=document.querySelector('#expense-detail');
@@ -327,7 +337,7 @@ function render(preserveInteraction=false) {
   const details=preserveInteraction?Array.from(main.querySelectorAll('details')).map(el=>el.open):[];
   if(!preserveInteraction)closeDetail();
   if (!state) return renderAuth();
-  if(!preserveInteraction)closeImage();
+  if(!preserveInteraction||(imagePreview&&main.contains(imagePreview.host)))closeImage();
   document.querySelector('#navigation').hidden=false;
   document.querySelector('#logout').hidden=false;
   document.querySelector('#mode-note').hidden=!transport?.isDemo;
@@ -427,7 +437,11 @@ async function ensureMonth(preserveInteraction=false) {
   if(captured<today().slice(0,7)||!missing){materialized.add(captured);return;}
   await mutate('materializeMonth',{month:captured},()=>{materialized.add(captured);render(preserveInteraction);});
 }
-function closeImage(invalidate=true) { if(invalidate)imageRequest++;if(imageUrl){URL.revokeObjectURL(imageUrl);imageUrl=null;} }
+function closeImage() {
+  imageRequest++;
+  if(!imagePreview)return;
+  imagePreview.host.remove();URL.revokeObjectURL(imagePreview.url);imagePreview=null;
+}
 async function loadSession(demo=false, initialState=null) {
   const epoch=authEpoch;
   const loaded=initialState||await transport.load();
@@ -585,7 +599,10 @@ document.addEventListener('click',async event=>{
     const e=list('expenses').find(x=>x.id===id);transferPreset={kind:'withdrawal',expenseId:id,settingId:e.fundingSettingId,amount:withdrawalRemaining(e),date:today()};tab='transfer';switchPage('register');message(e.paymentMethod==='card'?'カードの支払いが済んでいることを確認し、実際の移動日を入力して保存してください。':'実際に積立から支払った日と金額を確認して保存してください。');
   }
   if(action==='receipt-image')await showImage(id,btn);
-  if(action==='close-image'){closeImage();btn.closest('.image-panel').remove();}
+  if(action==='close-image'){
+    const opener=btn.closest('.receipt-row, #expense-detail')?.querySelector('[data-action="receipt-image"]');
+    closeImage();opener?.focus();
+  }
   if(action==='receipt-pending')showReceiptReanalysis(id);
   if(action==='close-reanalysis')closeReceiptReanalysis();
   if(action==='delete-receipt'){
@@ -643,25 +660,27 @@ async function uploadReceipts(retry=false) {
 async function showImage(id,trigger) {
   if(dataPhase!=='ready')return;
   if(!list('receipts').some(receipt=>receipt.id===id))return;
-  clearMessages();const epoch=authEpoch;
-  const target=document.querySelector('#expense-detail')||document.querySelector('#saved-receipts-content')||main;const request=++imageRequest;
-  const label=trigger?.textContent;
-  if(trigger){trigger.disabled=true;trigger.textContent='画像を読み込み中…';}
+  const target=trigger.closest('.receipt-row, #expense-detail');
+  if(!target)return;
+  clearMessages();closeImage();const epoch=authEpoch,request=imageRequest;
+  const label=trigger.textContent;
+  trigger.disabled=true;trigger.textContent='画像を読み込み中…';
   target.querySelector('.image-error')?.remove();
   try{
     const result=await transport.receiptImage(id);if(!acceptSessionResult(epoch)||request!==imageRequest||!target.isConnected)return;
-    closeImage(false);const parsed=/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(result.dataUrl||'');const base64=result.base64||result.data||parsed?.[2];const mime=result.mimeType||parsed?.[1]||'image/jpeg';
+    const parsed=/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(result.dataUrl||'');const base64=result.base64||result.data||parsed?.[2];const mime=result.mimeType||parsed?.[1]||'image/jpeg';
     if(!['image/jpeg','image/png','image/webp'].includes(mime) || typeof base64!=='string')throw new Error('画像データを確認できませんでした。');
-    const raw=atob(base64);const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));imageUrl=URL.createObjectURL(new Blob([bytes],{type:mime}));
-    let host=target.querySelector('[data-image-preview],#image-preview');if(!host){host=document.createElement('section');host.dataset.imagePreview='';target.append(host);}host.hidden=false;
-    host.innerHTML=`<div class="image-panel"><div class="row-head"><h2>レシート画像</h2>${button('close-image','閉じる')}</div><img class="private-image" src="${esc(imageUrl)}" alt="保存したレシート画像"></div>`;host.scrollIntoView({block:'start'});
+    const raw=atob(base64);const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:mime}));
+    const host=document.createElement('section');host.dataset.imagePreview='';
+    imagePreview={host,url};
+    host.innerHTML=`<div class="image-panel"><div class="row-head"><h3>レシート画像</h3>${button('close-image','閉じる')}</div><img class="private-image" src="${esc(url)}" alt="保存したレシート画像"></div>`;
+    target.append(host);
+    host.scrollIntoView({block:target.id==='expense-detail'?'start':'nearest'});
   }catch(error){
     if(!acceptSessionResult(epoch)||request!==imageRequest||!target.isConnected)return;
     if(authFailure(error)){await expireSession('ログインの有効期限が切れました。Googleでログインし直してください。');return;}
-    const text=error.message||'画像を取得できませんでした。';
-    if(target.id==='expense-detail'){const alert=document.createElement('p');alert.className='message error image-error';alert.setAttribute('role','alert');alert.textContent=text;target.append(alert);}
-    else message(text,true);
-  }finally{if(trigger?.isConnected){trigger.disabled=false;trigger.textContent=label;}}
+    const alert=document.createElement('p');alert.className='message error image-error';alert.setAttribute('role','alert');alert.textContent=error.message||'画像を取得できませんでした。';target.append(alert);
+  }finally{if(trigger.isConnected){trigger.disabled=dataPhase!=='ready';trigger.textContent=label;}}
 }
 function resetPrivateSession() {
   receiptUploads=[];

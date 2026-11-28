@@ -1,4 +1,4 @@
-// Local synthetic fixtures only: never logs in to Google or writes production data.
+// Synthetic fixtures only: never logs in to Google or writes production data.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {readFile,mkdir} from 'node:fs/promises';
@@ -28,11 +28,24 @@ source=source.replace('const response = globalThis.HouseholdDomain.execute(state
 source=source.replace('state = response.state;\n    return copy(response);',`state = response.state;globalThis.__storedState=copy(state);
     if(globalThis.__failReanalysis&&command.type==='requestReceiptReanalysis'){globalThis.__failReanalysis=false;throw Object.assign(new Error('通信テスト：保存応答が失われました。'),{code:'TIMEOUT'});}
     return copy(response);`);
-const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlFkAAAAASUVORK5CYII=';
-source=source.replace('dataUrl:images.get(id)',`dataUrl:'${png}'`);
+const png=await page.evaluate(()=>{
+  const canvas=document.createElement('canvas');canvas.width=440;canvas.height=300;
+  const ctx=canvas.getContext('2d');ctx.fillStyle='#f6f4ed';ctx.fillRect(0,0,440,300);
+  ctx.fillStyle='#293d35';ctx.font='28px sans-serif';ctx.textAlign='center';
+  for(const [i,line] of ['サンプルレシート','2026/10/04','----------------------','食料品   ¥100','合計   ¥100'].entries())ctx.fillText(line,220,58+i*44);
+  return canvas.toDataURL();
+});
+source=source.replace('({dataUrl:images.get(id),fileName:state.receipts.find(item => item.id === id)?.fileName})',`{
+    if(id==='pending'&&globalThis.__delayImage)await new Promise(resolve=>{globalThis.__releaseImage=resolve;});
+    if(id==='pending'&&globalThis.__failImage)throw new Error('画像の取得に失敗しました。');
+    return {dataUrl:'${png}'};
+  }`);
 await page.route('**/web/transport.js',r=>r.fulfill({contentType:'text/javascript',body:source}));
 const click=name=>page.getByRole('button',{name,exact:true}).click();
 const requests=()=>page.evaluate(()=>globalThis.__requests||[]);
+const receipt=id=>page.locator('.receipt-row').filter({has:page.getByRole('heading',{name:id+'.jpg',exact:true})});
+const imageButton=row=>row.getByRole('button',{name:'画像を見る',exact:true});
+const imagePreview=row=>row.locator(':scope > [data-image-preview]');
 try {
   await page.goto(origin);await click('サンプルで試す');
   await page.locator('#saved-receipts>summary').click();
@@ -41,8 +54,25 @@ try {
   const html=await page.locator('#saved-receipts-content').innerHTML();assert.ok(html.indexOf('review.jpg')<html.indexOf('imported.jpg'));
   await page.locator('#imported-receipts>summary').focus();await page.keyboard.press('Enter');
   assert.equal(await page.locator('.receipt-row').filter({hasText:'imported.jpg'}).isVisible(),true);
-  await page.locator('.receipt-row').filter({hasText:'imported.jpg'}).getByRole('button',{name:'画像を見る'}).click();
-  await page.locator('.private-image').waitFor();await click('閉じる');
+  const pending=receipt('pending'),review=receipt('review'),imported=receipt('imported');
+  await imageButton(pending).click();await imagePreview(pending).locator('.private-image').waitFor();
+  await imageButton(imported).click();await imagePreview(imported).locator('.private-image').waitFor();
+  assert.equal(await imagePreview(pending).count(),0);
+  await click('閉じる');assert.equal(await imageButton(imported).evaluate(el=>el===document.activeElement),true);
+  await page.evaluate(()=>{globalThis.__delayImage=true;});
+  await imageButton(pending).click();
+  await imageButton(review).click();await imagePreview(review).locator('.private-image').waitFor();
+  await page.evaluate(()=>{globalThis.__delayImage=false;globalThis.__releaseImage();});
+  await imageButton(pending).waitFor();
+  assert.equal(await imagePreview(pending).count(),0,'Late images must stay closed after another receipt is selected');
+  assert.equal(await page.locator('.private-image').count(),1);
+  await click('閉じる');
+  await page.evaluate(()=>{globalThis.__failImage=true;});
+  await imageButton(pending).click();await pending.getByRole('alert').getByText('画像の取得に失敗しました。').waitFor();
+  await page.evaluate(()=>{globalThis.__failImage=false;});
+  await imageButton(pending).click();await imagePreview(pending).locator('.private-image').waitFor();
+  assert.equal(await pending.getByRole('alert').count(),0);
+  await click('閉じる');
   const before=(await requests()).length;
   await click('再解析を依頼');await page.getByRole('dialog').getByText('確認理由：購入日が読めません。',{exact:true}).waitFor();
   await page.locator('#receipt-reanalysis-form textarea').fill('キャンセルする補足');await page.keyboard.press('Escape');
@@ -52,6 +82,7 @@ try {
   assert.equal(await page.locator('#saved-receipts').getAttribute('open'),'');assert.equal(await page.locator('#imported-receipts').getAttribute('open'),'');
   let record=await page.evaluate(()=>globalThis.__storedState.receipts.find(r=>r.id==='review'));
   assert.equal(record.status,'pending');assert.equal(record.analysisNotes.length,1);assert.equal(record.analysisNotes[0].memo,'');
+  assert.equal(await review.locator('.receipt-notes').count(),0);
   await page.locator('.receipt-row').filter({hasText:'review.jpg'}).getByRole('button',{name:'補足を追加'}).click();
   const textarea=page.locator('#receipt-reanalysis-form textarea');assert.equal(await textarea.getAttribute('maxlength'),'2000');
   assert.equal(await textarea.evaluate(el=>el.required),true);
@@ -65,6 +96,17 @@ try {
   const first=(await requests()).at(-1);await page.getByRole('dialog').getByRole('button',{name:'同じ内容で再試行',exact:true}).click();
   await page.getByRole('dialog').waitFor({state:'detached'});assert.deepEqual((await requests()).at(-1),first);
   record=await page.evaluate(()=>globalThis.__storedState.receipts.find(r=>r.id==='review'));assert.equal(record.analysisNotes.length,2);
+  assert.deepEqual(await review.locator('.receipt-notes .analysis-note').allTextContents(),['購入日は2026-10-04、現金払いです。\n商品は食料品です。']);
+  assert.equal(await pending.locator('.receipt-notes').count(),0);
+  await imageButton(review).click();await imagePreview(review).locator('.private-image').waitFor();
+  await imagePreview(review).locator('img').evaluate(img=>img.decode());
+  for(const width of [390,1024]){
+    await page.setViewportSize({width,height:844});
+    await page.locator('#saved-receipts').evaluate(el=>el.scrollIntoView({block:'start'}));
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await page.screenshot({path:path.join(output,`saved-receipts-${width}.png`)});
+  }
+  await click('閉じる');
   await page.locator('.receipt-row').filter({hasText:'review.jpg'}).getByRole('button',{name:'補足を追加'}).click();
   await page.getByRole('dialog').getByText('補足なしで再解析を依頼',{exact:true}).waitFor();
   await page.getByRole('dialog').getByText('確認理由：購入日が読めません。',{exact:true}).waitFor();
@@ -72,9 +114,9 @@ try {
     await page.setViewportSize({width,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     assert.equal(await page.getByRole('dialog').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   }
-  await textarea.fill('競合後も残す補足');await page.evaluate(()=>{globalThis.__conflictReanalysis=true;});await click('補足を保存');
+  await textarea.fill('競合後も残す補足 <b>訂正</b>');await page.evaluate(()=>{globalThis.__conflictReanalysis=true;});await click('補足を保存');
   await page.locator('#receipt-reanalysis-error').getByText('入力中の記録が別の場所で変更されました。入力は残しています。最新の記録を開き直してから保存してください。',{exact:true}).waitFor();
-  assert.equal(await textarea.inputValue(),'競合後も残す補足');assert.equal(await textarea.evaluate(el=>el.readOnly),false);
+  assert.equal(await textarea.inputValue(),'競合後も残す補足 <b>訂正</b>');assert.equal(await textarea.evaluate(el=>el.readOnly),false);
   assert.equal(await page.locator('#receipt-reanalysis-form button[type=submit]').isEnabled(),false);
   const guardedAttempts=(await requests()).length;
   await page.dispatchEvent('#receipt-reanalysis-form','submit');assert.equal((await requests()).length,guardedAttempts);
@@ -82,10 +124,12 @@ try {
   await page.locator('.receipt-row').filter({hasText:'review.jpg'}).getByRole('button',{name:'補足を追加'}).click();
   await page.getByRole('dialog').getByText('別端末からの補足',{exact:true}).waitFor();await textarea.fill(draft);
   await click('補足を保存');await page.getByRole('dialog').waitFor({state:'detached'});
-  record=await page.evaluate(()=>globalThis.__storedState.receipts.find(r=>r.id==='review'));assert.equal(record.analysisNotes.length,4);assert.equal(record.analysisNotes.at(-1).memo,'競合後も残す補足');
+  record=await page.evaluate(()=>globalThis.__storedState.receipts.find(r=>r.id==='review'));assert.equal(record.analysisNotes.length,4);assert.equal(record.analysisNotes.at(-1).memo,draft);
+  assert.deepEqual(await review.locator('.receipt-notes .analysis-note').allTextContents(),['購入日は2026-10-04、現金払いです。\n商品は食料品です。','別端末からの補足',draft]);
+  assert.equal(await review.locator('.receipt-notes b').count(),0);
   await page.locator('.receipt-row').filter({hasText:'review.jpg'}).getByRole('button',{name:'補足を追加'}).click();
   await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(output,'reanalysis-history-mobile.png'),fullPage:true});
   await click('キャンセル');
   assert.deepEqual(errors,[]);
-  console.log(`PASS: grouped imported, keyboard accordion, preserved open state, images, optional empty request, required supplement, history, cancel, lost-response same-command retry, revision-conflict input preservation, 320/390/768 layout. Screenshots: ${output}`);
+  console.log(`PASS: grouped imported, inline images and error/retry, stale image responses ignored, inline non-empty notes in order, optional empty request, required supplement, history, cancel, lost-response same-command retry, revision-conflict input preservation, mobile/desktop layout. Screenshots: ${output}`);
 } finally {await browser.close();}
