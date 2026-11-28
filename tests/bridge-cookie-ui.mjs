@@ -70,10 +70,11 @@ const server=http.createServer(async(req,res)=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));base='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({headless:true,channel:'chrome'}),errors=[];
 const out=path.join(os.tmpdir(),'household-cookie-isolation');await mkdir(out,{recursive:true});
-async function fixture({cookie=true,legacy=false,unsupported=false,width=390}={}){
+async function fixture({cookie=true,legacy=false,unsupported=false,standalone=false,width=390}={}){
  const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
  if(cookie)await context.addCookies([{name:'routing_fixture',value:'wrong-account-slot',url:base}]);
  if(unsupported)await context.addInitScript(()=>{delete HTMLIFrameElement.prototype.credentialless;});
+ if(standalone)await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
  if(legacy)await context.route('**/web/transport.js',r=>r.fulfill({contentType:'text/javascript',body:mappedTransport(true)}));
  await context.route('https://accounts.google.com/gsi/client',r=>r.fulfill({contentType:'text/javascript',body:"globalThis.google={accounts:{oauth2:{initCodeClient:o=>({requestCode(){void o.callback({code:'fixture-google-code'});}})}}};"}));
  const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));await page.goto(base);
@@ -116,6 +117,22 @@ try{
  h=await fixture({cookie:false,unsupported:true,width:1280});
  assert.equal(await h.page.locator('iframe[title="家計簿の安全な接続"]').evaluate(f=>'credentialless' in f),false);
  await h.page.getByRole('button',{name:'Googleでログイン',exact:true}).click();await registered(h.page);await h.context.close();
+ // Simulate iOS's standalone flag. A layout-backed bridge stays out of the UI,
+ // including after a failure, and no diagnostic data is sent to the server.
+ failNextBridge=true;h=await fixture({cookie:false,unsupported:true,standalone:true});
+ const frame=h.page.locator('iframe.standalone-bridge');
+ assert.deepEqual(await frame.evaluate(element=>{
+  const style=getComputedStyle(element);
+  return {hidden:element.hidden,size:element.offsetWidth>0,opacity:style.opacity,pointerEvents:style.pointerEvents,ariaHidden:element.getAttribute('aria-hidden')};
+ }),{hidden:false,size:true,opacity:'0',pointerEvents:'none',ariaHidden:'true'});
+ await h.page.getByRole('button',{name:'Googleでログイン',exact:true}).click();
+ await h.page.getByRole('button',{name:'接続を再試行',exact:true}).waitFor();
+ await h.page.getByText('接続の詳細',{exact:true}).click();
+ await h.page.getByText('読込イベント：あり',{exact:false}).waitFor();
+ await h.page.getByText('接続準備：応答なし',{exact:false}).waitFor();
+ await h.page.screenshot({path:path.join(out,'04-standalone-connection-details.png')});
+ await h.page.getByRole('button',{name:'接続を再試行',exact:true}).click();
+ await h.page.getByRole('button',{name:'Googleでログイン',exact:true}).click();await registered(h.page);await h.context.close();
  assert.deepEqual(errors,[]);
- console.log(JSON.stringify({pass:true,browser:browser.version(),normalCookieRoute:'302 to 404',isolatedCookieOmitted:true,loginAndReload:true,logout:true,reconnectBeforeLogin:true,reconnectSavedSession:true,unsupportedFeatureFallback:true,pageErrors:0,evidence:out}));
+ console.log(JSON.stringify({pass:true,browser:browser.version(),normalCookieRoute:'302 to 404',isolatedCookieOmitted:true,loginAndReload:true,logout:true,reconnectBeforeLogin:true,reconnectSavedSession:true,unsupportedFeatureFallback:true,standaloneFixture:true,pageErrors:0,evidence:out}));
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

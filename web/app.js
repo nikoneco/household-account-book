@@ -1,7 +1,7 @@
 import { createTransport, createDemoTransport } from './transport.js';
 import { SESSION_STORAGE_KEY, validSession, readSession, saveSession, clearSession } from './session.js';
 import { readSnapshot, saveSnapshot, clearSnapshot, displayState } from './startup-snapshot.js';
-import { initUpdates } from './update.js?v=0.1.26';
+import { APP_VERSION, initUpdates } from './update.js?v=0.1.27';
 
 const D = globalThis.HouseholdDomain;
 const CATEGORIES = D.CATEGORIES.filter(category=>category!=='固定費');
@@ -119,7 +119,9 @@ function renderAuth() {
     main.innerHTML='<section class="panel auth-panel"><h1>読み込み中</h1><p class="muted" role="status">家計簿を読み込んでいます…</p></section>';
     return;
   }
-  main.innerHTML = `<section class="panel auth-panel"><h1>${retry?'再接続':'ログイン'}</h1><p class="muted">${connectionRetry?'家計簿との接続を準備できませんでした。接続を再試行してください。':restoreRetry?'ログイン情報は保持しています。通信を確認して再試行できます。':'Googleアカウントでログインしてください。'}</p>${retry?`<button id="restore-retry">${connectionRetry?'接続を再試行':'読み込みを再試行'}</button>`:''}${config ? `<button id="google-login" ${!googleClient || connectionRetry ? 'disabled' : ''}>${googleClient ? 'Googleでログイン' : 'ログインを準備しています…'}</button>` : `<p class="notice">Google連携の準備が必要です。接続設定後にログインできます。</p>`}<div class="separator"><button id="demo-login" class="quiet">サンプルで試す</button><p class="hint">サンプルの入力は保存されず、終了すると消えます。</p></div></section>`;
+  const connectionDetails = connectionRetry ? transport?.connectionDetails?.() : null;
+  const diagnostics = connectionDetails ? `<details class="connection-details"><summary>接続の詳細</summary><p class="hint">アプリ ${APP_VERSION}<br>読込イベント：${esc(connectionDetails.frameLoad)}<br>Googleの内部画面：${esc(connectionDetails.nestedFrame)}<br>接続準備：${esc(connectionDetails.ready)}</p></details>` : '';
+  main.innerHTML = `<section class="panel auth-panel"><h1>${retry?'再接続':'ログイン'}</h1><p class="muted">${connectionRetry?'家計簿との接続を準備できませんでした。接続を再試行してください。':restoreRetry?'ログイン情報は保持しています。通信を確認して再試行できます。':'Googleアカウントでログインしてください。'}</p>${retry?`<button id="restore-retry">${connectionRetry?'接続を再試行':'読み込みを再試行'}</button>`:''}${config ? `<button id="google-login" ${!googleClient || connectionRetry ? 'disabled' : ''}>${googleClient ? 'Googleでログイン' : 'ログインを準備しています…'}</button>` : `<p class="notice">Google連携の準備が必要です。接続設定後にログインできます。</p>`}${diagnostics}<div class="separator"><button id="demo-login" class="quiet">サンプルで試す</button><p class="hint">サンプルの入力は保存されず、終了すると消えます。</p></div></section>`;
 }
 
 function summary() {

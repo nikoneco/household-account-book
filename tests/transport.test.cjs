@@ -2,11 +2,11 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 let api;
 const apiReady=import('../web/transport.js').then(value=>api=value);
-function harness(timeoutMs=1000) {
+function harness(timeoutMs=1000, standalone=false) {
  const listeners=new Set(), sent=[], frames=[];
- const win={addEventListener(_,fn){listeners.add(fn)},removeEventListener(_,fn){listeners.delete(fn)}};
+ const win={navigator:{standalone},addEventListener(_,fn){listeners.add(fn)},removeEventListener(_,fn){listeners.delete(fn)}};
  const source={postMessage(message,origin){sent.push({message,origin}); if (h.onSend) h.onSend(message)}};
- const document={createElement(){return {remove(){this.removed=true},contentWindow:{}}},body:{append(frame){frames.push(frame)}}};
+ const document={createElement(){return {remove(){this.removed=true},setAttribute(){},addEventListener(name,fn){this[name]=fn},contentWindow:{length:0}}},body:{append(frame){frames.push(frame)}}};
  const h={sent,frames,source,win,document,emit(data,origin='https://example-script.googleusercontent.com',sender=source){for(const fn of listeners)fn({data,origin,source:sender})},listeners};
  h.transport=api.createTransport({bridgeUrl:'https://script.google.com/macros/s/example/exec'},{window:win,document,crypto:globalThis.crypto,timeoutMs});
  h.channel=new URL(frames[0].src).searchParams.get('channel');
@@ -25,6 +25,26 @@ test('Google origin handshake pins source; forged ready and response cannot reso
  h.emit({type:'household:response',channel:h.channel,id:request.id,ok:true,result:{state:'forged'}},'https://example-script.googleusercontent.com',{});
  h.emit({type:'household:response',channel:'wrong',id:request.id,ok:true,result:{state:'forged'}});
  h.respond(request,{state:'trusted'}); assert.equal((await preparation).state,'trusted'); h.transport.close();
+});
+test('standalone bridge distinguishes an incomplete load from a rejected ready event',async()=>{
+ await apiReady;
+ const h=harness(1000,true);
+ try {
+  const frame=h.frames[0];
+  assert.equal(frame.className,'standalone-bridge');
+  assert.equal(frame.tabIndex,-1);
+  assert.deepEqual(h.transport.connectionDetails(),{frameLoad:'なし',nestedFrame:'なし',ready:'応答なし'});
+  frame.contentWindow.length=1;
+  frame.load();
+  const preparation=h.transport.prepareLogin();
+  h.emit({type:'household:ready',channel:h.channel},'https://example-script.googleusercontent.com',null);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.sent.length,0);
+  assert.deepEqual(h.transport.connectionDetails(),{frameLoad:'あり',nestedFrame:'あり',ready:'送信元の画面を確認できない'});
+  h.onSend=message=>h.respond(message,{state:'trusted'});
+  h.ready();
+  assert.deepEqual(await preparation,{state:'trusted'});
+ } finally { h.transport.close(); }
 });
 test('anonymous data operations reject locally; session never enters iframe URL',async()=>{
  await apiReady;const h=harness();h.ready();
